@@ -83,6 +83,15 @@ function setOutputText(event, newText) {
   }
 }
 
+const GIT_STATUS_CLEAN_LINE =
+  /^(?:On branch .+|HEAD detached .+|Your branch is .+|\s*\(use "git .+\)|nothing to commit, working tree clean)$/;
+const LINTER_SUCCESS_LINE = /^(?:All checks passed!.*|Success:\s+no issues found.*)$/;
+
+function onlyLinesMatching(text, pattern) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+  return lines.length > 0 && lines.every((l) => pattern.test(l));
+}
+
 export function processToolOutput(toolName, rawText) {
   if (typeof rawText !== "string" || !rawText) return rawText;
 
@@ -90,9 +99,10 @@ export function processToolOutput(toolName, rawText) {
 
   // 1. Shell / Bash command output compression
   if (toolName === "shell" || toolName === "bash") {
-    // Collapse clean git status (strictly when there are no modified or untracked files)
+    // Collapse clean git status (strictly when there are no modified or untracked files).
+    // Every line must be git-status output: "git status; npm test" must not collapse the tests.
     const isCleanGitStatus = (
-      text.includes("nothing to commit, working tree clean") ||
+      (text.includes("nothing to commit, working tree clean") && onlyLinesMatching(text, GIT_STATUS_CLEAN_LINE)) ||
       (/^##\s+[^\r\n]+$/.test(text.trim()) && !/[\r\n]\s*[MADRCU?!\s]/i.test(text))
     );
     if (isCleanGitStatus) {
@@ -101,8 +111,9 @@ export function processToolOutput(toolName, rawText) {
       return `[OCCE Guard: Git working tree clean on ${branch}]`;
     }
 
-    // Collapse clean linter runs (Ruff, Mypy)
-    if (text.includes("All checks passed!") || text.includes("Success: no issues found in")) {
+    // Collapse clean linter runs (Ruff, Mypy) only when nothing else was printed:
+    // "ruff check . && pytest" output also contains "All checks passed!".
+    if (onlyLinesMatching(text, LINTER_SUCCESS_LINE)) {
       const match = text.match(/(All checks passed![^\n]*|Success:\s+no issues found[^\n]*)/);
       if (match) {
         return `[OCCE Guard: ${match[1]}]`;
