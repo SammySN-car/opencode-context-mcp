@@ -381,3 +381,25 @@ def test_codemode_survives_bad_arguments():
     assert json.loads(by_id[1]["result"]["content"][0]["text"])["result"] == 1
     assert by_id[2]["result"]["isError"] is True
     assert by_id[3]["result"] == {}
+
+
+def test_numeric_and_boolean_arguments_sent_as_strings(server, tmp_path, monkeypatch):
+    f = tmp_path / "notes.md"
+    f.write_text("\n".join(f"line {i}" for i in range(1, 21)), encoding="utf-8")
+    res = server.execute_tool("file_slice", {"path": str(f), "start_line": "5", "max_lines": "2"})
+    assert res["isError"] is False
+    text = res["content"][0]["text"]
+    assert "L5-L6" in text and "line 5" in text and "line 7" not in text
+
+    res = server.execute_tool("smart_exec", {"command": "echo hi", "max_lines": "5"})
+    assert res["isError"] is False and "hi" in res["content"][0]["text"]
+
+    seen = {}
+
+    def fake_diff(**kwargs):
+        seen.update(kwargs)
+        return "[OCCE: Working directory clean (no changes)]", False
+
+    monkeypatch.setattr("occe.server.generate_compact_diff", fake_diff)
+    server.execute_tool("diff_compact", {"staged": "false", "exclude_generated": "false"})
+    assert seen["staged"] is False and seen["exclude_generated"] is False

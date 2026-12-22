@@ -99,6 +99,25 @@ def dispatch_line(
         }
 
 
+def _int_arg(arguments: Dict[str, Any], key: str, default: Optional[int], minimum: int = 1) -> Optional[int]:
+    """Read an integer argument; LLM clients often send numbers as strings ("40")."""
+    value = arguments.get(key, default)
+    if value is None or value == "":
+        return default
+    try:
+        return max(minimum, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _bool_arg(arguments: Dict[str, Any], key: str, default: bool) -> bool:
+    """Read a boolean argument; bool("false") is True, so strings are parsed."""
+    value = arguments.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 class MCPServer:
     """Zero-dependency Model Context Protocol server communicating via stdio."""
 
@@ -169,7 +188,7 @@ class MCPServer:
                 with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
 
-                depth = arguments.get("depth", 3)
+                depth = _int_arg(arguments, "depth", 3)
                 skeleton = generate_python_skeleton(content, max_depth=depth)
 
                 raw_tok = estimate_tokens(content)
@@ -221,7 +240,7 @@ class MCPServer:
                 if not command:
                     return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
 
-                max_lines = arguments.get("max_lines", 60)
+                max_lines = _int_arg(arguments, "max_lines", 60)
                 output, is_error = execute_shell_command(command, max_lines=max_lines)
 
                 raw_tok = estimate_tokens(command) * 2 + 100
@@ -245,13 +264,13 @@ class MCPServer:
 
             elif name == "diff_compact":
                 filepath = arguments.get("filepath")
-                staged = arguments.get("staged", False)
-                exclude_generated = arguments.get("exclude_generated", True)
+                staged = _bool_arg(arguments, "staged", False)
+                exclude_generated = _bool_arg(arguments, "exclude_generated", True)
                 diff_text, is_error = generate_compact_diff(
                     filepath=filepath,
                     staged=staged,
                     cwd=self.workspace_root,
-                    exclude_generated=bool(exclude_generated),
+                    exclude_generated=exclude_generated,
                 )
 
                 opt_tok = estimate_tokens(diff_text)
@@ -270,9 +289,9 @@ class MCPServer:
                     abs_p = os.path.abspath(raw_path)
                     return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
 
-                start_line = arguments.get("start_line", 1)
-                end_line = arguments.get("end_line")
-                max_lines = arguments.get("max_lines", 60)
+                start_line = _int_arg(arguments, "start_line", 1)
+                end_line = _int_arg(arguments, "end_line", None)
+                max_lines = _int_arg(arguments, "max_lines", 60)
 
                 slice_text, is_error = slice_file_lines(
                     filepath=resolved_path,
