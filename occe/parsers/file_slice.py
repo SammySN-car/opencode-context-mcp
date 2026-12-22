@@ -70,6 +70,9 @@ def slice_file_lines(
     footer = ""
     if effective_end < total_lines:
         remaining = total_lines - effective_end
-        footer = f"\n# [... {remaining} remaining lines omitted. Use start_line={effective_end + 1} to continue ...]"
+        footer = (
+            f"\n# [... {remaining} remaining lines omitted. "
+            f"Use start_line={effective_end + 1} to continue ...]"
+        )
 
     return header + "\n".join(formatted) + footer, False

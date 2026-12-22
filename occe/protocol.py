@@ -114,8 +114,10 @@ TOOL_DEFINITIONS = [
     {
         "name": "test_compress",
         "description": (
-            "PREFER THIS OVER BASH for running test suites (pytest, cargo test, go test, jest/vitest, ruff, mypy). "
-            "Output only failing tests, assertion errors, and clean stack frames, collapsing passed tests into a 1-line summary."
+            "PREFER THIS OVER BASH for running test suites "
+            "(pytest, cargo test, go test, jest/vitest, ruff, mypy). "
+            "Output only failing tests, assertion errors, and clean stack frames, "
+            "collapsing passed tests into a 1-line summary."
         ),
         "readOnlyHint": False,
         "destructiveHint": False,
@@ -132,7 +134,9 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Test command to execute (e.g., 'pytest tests/', 'cargo test', 'go test ./...')."
+                    "description": (
+                        "Test command to execute (e.g., 'pytest tests/', 'cargo test', 'go test ./...')."
+                    )
                 }
             },
             "required": ["command"]
@@ -142,7 +146,8 @@ TOOL_DEFINITIONS = [
         "name": "diff_compact",
         "description": (
             "PREFER THIS OVER RAW GIT DIFF. "
-            "Generate a zero-context (-U0) git diff of uncommitted changes, staged changes, or untracked files, "
+            "Generate a zero-context (-U0) git diff of uncommitted changes, staged changes, "
+            "or untracked files, "
             "eliminating unchanged surrounding context lines and git index boilerplate."
         ),
         "readOnlyHint": True,
@@ -173,8 +178,10 @@ TOOL_DEFINITIONS = [
     {
         "name": "file_slice",
         "description": (
-            "PREFER THIS OVER READ_FILE when inspecting specific lines or sections of Markdown, JSON, YAML, or code files. "
-            "Extracts a bounded line window with line-number anchors, consuming up to 90% fewer tokens than dumping full files."
+            "PREFER THIS OVER READ_FILE when inspecting specific lines or sections of "
+            "Markdown, JSON, YAML, or code files. "
+            "Extracts a bounded line window with line-number anchors, "
+            "consuming up to 90% fewer tokens than dumping full files."
         ),
         "readOnlyHint": True,
         "destructiveHint": False,

@@ -153,13 +153,16 @@ class MCPServer:
         if not self.suppress_zone_notices:
             if zone == AttentionZone.YELLOW:
                 final_text += (
-                    f"\n\n[OCCE Notice: Session context in YELLOW ZONE (~{self.ledger.total_context_tokens:,} tokens). "
+                    f"\n\n[OCCE Notice: Session context in YELLOW ZONE "
+                    f"(~{self.ledger.total_context_tokens:,} tokens). "
                     f"Attention fading. Prefer code_skeleton & test_compress over raw reads.]"
                 )
             elif zone == AttentionZone.RED:
                 final_text += (
-                    f"\n\n[OCCE ALERT: Session context in RED ZONE (~{self.ledger.total_context_tokens:,} tokens). "
-                    f"High risk of Zen rate limit lockout & hallucinated edits! Run /compact or restart session.]"
+                    f"\n\n[OCCE ALERT: Session context in RED ZONE "
+                    f"(~{self.ledger.total_context_tokens:,} tokens). "
+                    "High risk of Zen rate limit lockout & hallucinated edits! "
+                    "Run /compact or restart session.]"
                 )
 
         return {
@@ -172,18 +175,21 @@ class MCPServer:
             "isError": is_error
         }
 
+    def _error(self, text: str) -> Dict[str, Any]:
+        return self._format_tool_response(text, is_error=True)
+
     def execute_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute one of the registered OCCE tools."""
         try:
             if name == "code_skeleton":
                 raw_path = str(arguments.get("path", "")).strip().strip("'\"")
                 if not raw_path:
-                    return self._format_tool_response("[OCCE Error: Parameter 'path' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'path' is required]")
 
                 resolved_path = self._resolve_path(raw_path)
                 if not resolved_path:
                     abs_p = os.path.abspath(raw_path)
-                    return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
+                    return self._error(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']")
 
                 with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
@@ -195,10 +201,15 @@ class MCPServer:
                 opt_tok = estimate_tokens(skeleton)
                 self.ledger.record_savings("code_skeleton", raw_tok, opt_tok)
                 self.ledger.record_turn(input_tokens=opt_tok)
-                self.tombstones.record_read(turn=self.ledger.turn_count, filepath=resolved_path, token_count=opt_tok)
+                self.tombstones.record_read(
+                    turn=self.ledger.turn_count, filepath=resolved_path, token_count=opt_tok
+                )
 
                 reduction = ((raw_tok - opt_tok) / raw_tok) * 100 if raw_tok > 0 else 0
-                header = f"# [OCCE AST Skeleton: {os.path.basename(resolved_path)} | ~{raw_tok} -> ~{opt_tok} tokens ({reduction:.1f}% saved)]\n"
+                header = (
+                    f"# [OCCE AST Skeleton: {os.path.basename(resolved_path)} | "
+                    f"~{raw_tok} -> ~{opt_tok} tokens ({reduction:.1f}% saved)]\n"
+                )
                 return self._format_tool_response(header + skeleton)
 
             elif name == "symbol_slice":
@@ -206,14 +217,14 @@ class MCPServer:
                 symbol = str(arguments.get("symbol", "")).strip()
 
                 if not raw_path:
-                    return self._format_tool_response("[OCCE Error: Parameter 'path' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'path' is required]")
                 if not symbol:
-                    return self._format_tool_response("[OCCE Error: Parameter 'symbol' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'symbol' is required]")
 
                 resolved_path = self._resolve_path(raw_path)
                 if not resolved_path:
                     abs_p = os.path.abspath(raw_path)
-                    return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
+                    return self._error(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']")
 
                 with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
@@ -232,16 +243,20 @@ class MCPServer:
                 self.ledger.record_savings("symbol_slice", raw_tok, opt_tok)
                 self.ledger.record_turn(input_tokens=opt_tok)
 
-                header = f"# [OCCE Symbol Slice: '{symbol}' in {os.path.basename(raw_path)} | ~{opt_tok} tokens]\n"
+                header = (
+                    f"# [OCCE Symbol Slice: '{symbol}' in {os.path.basename(raw_path)} | ~{opt_tok} tokens]\n"
+                )
                 return self._format_tool_response(header + slice_code)
 
             elif name == "smart_exec":
                 command = arguments.get("command")
                 if not command:
-                    return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'command' is required]")
 
                 max_lines = _int_arg(arguments, "max_lines", 60)
-                output, is_error = execute_shell_command(command, max_lines=max_lines, cwd=self.workspace_root)
+                output, is_error = execute_shell_command(
+                    command, max_lines=max_lines, cwd=self.workspace_root
+                )
 
                 raw_tok = estimate_tokens(command) * 2 + 100
                 opt_tok = estimate_tokens(output)
@@ -253,7 +268,7 @@ class MCPServer:
             elif name == "test_compress":
                 command = arguments.get("command")
                 if not command:
-                    return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'command' is required]")
 
                 report, is_error = run_test_suite(command, cwd=self.workspace_root)
                 opt_tok = estimate_tokens(report)
@@ -282,12 +297,12 @@ class MCPServer:
             elif name == "file_slice":
                 raw_path = str(arguments.get("path", "")).strip().strip("'\"")
                 if not raw_path:
-                    return self._format_tool_response("[OCCE Error: Parameter 'path' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'path' is required]")
 
                 resolved_path = self._resolve_path(raw_path)
                 if not resolved_path:
                     abs_p = os.path.abspath(raw_path)
-                    return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
+                    return self._error(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']")
 
                 start_line = _int_arg(arguments, "start_line", 1)
                 end_line = _int_arg(arguments, "end_line", None)
@@ -310,11 +325,11 @@ class MCPServer:
                 return self._format_tool_response(report)
 
             else:
-                return self._format_tool_response(f"[OCCE Error: Tool '{name}' not found]", is_error=True)
+                return self._error(f"[OCCE Error: Tool '{name}' not found]")
 
         except Exception as e:
             logger.exception("Error executing tool %s: %s", name, e)
-            return self._format_tool_response(f"[OCCE Unexpected Error: {str(e)}]", is_error=True)
+            return self._error(f"[OCCE Unexpected Error: {str(e)}]")
 
     def handle_message(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Process a single incoming JSON-RPC request or notification."""
@@ -331,7 +346,8 @@ class MCPServer:
                 self.workspace_root = os.path.abspath(str(root_path))
             elif root_uri and str(root_uri).startswith("file://"):
                 parsed = urllib.parse.unquote(str(root_uri)[7:])
-                if sys.platform == "win32" and parsed.startswith("/") and len(parsed) > 2 and parsed[2] == ":":
+                is_drive_path = len(parsed) > 2 and parsed.startswith("/") and parsed[2] == ":"
+                if sys.platform == "win32" and is_drive_path:
                     parsed = parsed[1:]
                 if os.path.isdir(parsed):
                     self.workspace_root = os.path.abspath(parsed)

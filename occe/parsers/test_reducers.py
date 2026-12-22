@@ -18,7 +18,9 @@ def compress_pytest_output(raw_output: str) -> str:
     clean = strip_ansi(raw_output)
 
     pass_match = re.search(r'(?:=+\s*)?(\d+)\s+passed[^\n]*in\s+([\d\.]+)s(?:\s*=+)?', clean)
-    fail_match = re.search(r'(?:=+\s*)?(\d+)\s+failed(?:,\s*(\d+)\s+passed)?[^\n]*in\s+([\d\.]+)s(?:\s*=+)?', clean)
+    fail_match = re.search(
+        r'(?:=+\s*)?(\d+)\s+failed(?:,\s*(\d+)\s+passed)?[^\n]*in\s+([\d\.]+)s(?:\s*=+)?', clean
+    )
     error_match = re.search(r'(?:=+\s*)?(\d+)\s+error[s]?[^\n]*(?:in\s+([\d\.]+)s)?(?:\s*=+)?', clean)
 
     # 1. Complete success without failures or errors
@@ -26,7 +28,7 @@ def compress_pytest_output(raw_output: str) -> str:
         return f"[OCCE Pytest: ALL {pass_match.group(1)} TESTS PASSED in {pass_match.group(2)}s]"
 
     # 2. Collection or runtime ERRORS present (e.g., import errors or broken syntax)
-    if "==================================== ERRORS ====================================" in clean or "=== ERRORS ===" in clean:
+    if "=== ERRORS ===" in clean or re.search(r'=+ ERRORS =+', clean):
         parts = re.split(r'=+\s*ERRORS\s*=+', clean)
         if len(parts) > 1:
             err_body = parts[1]
@@ -186,7 +188,9 @@ def compress_linter_output(raw_output: str, command_hint: Optional[str] = None) 
             summary = match.group(0) if match else "All checks passed!"
             return f"[OCCE Ruff: {summary}]"
         elif "formatted" in clean or "left unchanged" in clean:
-            match = re.search(r'\d+\s+files?\s+(?:re)?formatted[^\n]*|\d+\s+files?\s+left unchanged[^\n]*', clean)
+            match = re.search(
+                r'\d+\s+files?\s+(?:re)?formatted[^\n]*|\d+\s+files?\s+left unchanged[^\n]*', clean
+            )
             summary = match.group(0) if match else "Formatting complete"
             return f"[OCCE Ruff Format: {summary}]"
 

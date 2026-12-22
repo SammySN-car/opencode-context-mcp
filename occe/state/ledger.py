@@ -141,7 +141,9 @@ class TokenLedger:
         elif zone == AttentionZone.YELLOW:
             status_desc = "[WARN] Yellow Zone (25k-40k): Attention fading. Use code_skeleton & test_compress."
         else:
-            status_desc = "[ALERT] Red Zone (>40k): High degradation & rate limit risk! Consider /compact or restart."
+            status_desc = (
+                "[ALERT] Red Zone (>40k): High degradation & rate limit risk! Consider /compact or restart."
+            )
 
         lines = [
             "==================== OCCE Token Ledger ====================",

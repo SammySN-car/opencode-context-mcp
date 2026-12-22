@@ -49,7 +49,7 @@ def filter_diff_headers(raw_diff: str) -> str:
         if line.startswith("index ") and (".." in line or "100" in line):
             continue
         # Strip file mode lines
-        if line.startswith("new file mode ") or line.startswith("deleted file mode ") or line.startswith("old mode "):
+        if line.startswith(("new file mode ", "deleted file mode ", "old mode ")):
             continue
         # Strip git binary indicator
         if line.startswith("Binary files ") and "differ" in line:
@@ -219,12 +219,18 @@ def generate_compact_diff(
             # A specific path with no diff is either unchanged or untracked; only an
             # untracked file should be shown as all-new content.
             if filepath and not staged and not _is_tracked(filepath, target_cwd):
-                resolved_fp = filepath if os.path.isabs(filepath) else os.path.join(target_cwd or ".", filepath)
+                resolved_fp = (
+                    filepath if os.path.isabs(filepath) else os.path.join(target_cwd or ".", filepath)
+                )
                 if os.path.exists(resolved_fp) and os.path.isfile(resolved_fp):
                     try:
                         with open(resolved_fp, "r", encoding="utf-8", errors="replace") as f:
                             new_content = f.read()
-                        rel_name = os.path.relpath(resolved_fp, target_cwd) if target_cwd else os.path.basename(resolved_fp)
+                        rel_name = (
+                            os.path.relpath(resolved_fp, target_cwd)
+                            if target_cwd
+                            else os.path.basename(resolved_fp)
+                        )
                         untracked_diff = compute_text_diff_u0(
                             "",
                             new_content,
