@@ -3,7 +3,7 @@
 import json
 import pytest
 from occe.server import MCPServer
-from occe.protocol import PROTOCOL_VERSION, SERVER_NAME, TOOL_DEFINITIONS
+from occe.protocol import PROTOCOL_VERSION, SERVER_NAME
 
 
 @pytest.fixture

@@ -1,6 +1,5 @@
 """Unit tests for multi-framework test reducers."""
 
-import pytest
 from occe.parsers.test_reducers import (
     compress_pytest_output,
     compress_cargo_test,

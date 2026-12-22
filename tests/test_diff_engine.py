@@ -1,7 +1,6 @@
 """Unit tests for zero-context diff generator and compressor."""
 
 import difflib
-import pytest
 from occe.parsers.diff_engine import (
     compute_text_diff_u0,
     filter_diff_headers,

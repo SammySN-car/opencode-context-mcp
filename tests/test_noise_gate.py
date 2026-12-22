@@ -1,6 +1,5 @@
 """Unit tests for the terminal noise-gate and sanitization pipeline."""
 
-import pytest
 from occe.parsers.noise_gate import (
     strip_ansi,
     collapse_carriage_returns,

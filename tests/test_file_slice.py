@@ -1,6 +1,5 @@
 """Unit tests for the targeted file line slicing engine."""
 
-import pytest
 from occe.parsers.file_slice import slice_file_lines
 
 
