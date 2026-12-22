@@ -86,7 +86,6 @@ def compress_go_test(raw_output: str) -> str:
     clean = strip_ansi(raw_output)
     lines = clean.splitlines()
 
-    # Check if any failure exists
     has_failure = any(line.startswith("FAIL") or "--- FAIL:" in line for line in lines)
 
     if not has_failure:
@@ -205,7 +204,6 @@ def compress_test_output(raw_output: str, command_hint: Optional[str] = None) ->
     elif "jest" in hint or "vitest" in hint or "npm test" in hint or "● " in raw_output or "FAIL " in raw_output:
         return compress_jest_output(raw_output)
 
-    # Default fallback
     return sanitize_terminal_output(raw_output, max_lines=50)
 
 

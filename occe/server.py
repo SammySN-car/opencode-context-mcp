@@ -256,7 +256,6 @@ class MCPServer:
 
         logger.debug("Received method: %s, id: %s", method, msg_id)
 
-        # 1. Initialization Handshake
         if method == "initialize":
             params = request.get("params", {})
             root_path = params.get("rootPath")
@@ -285,12 +284,11 @@ class MCPServer:
                 }
             }
 
-        # 2. Client notifications (must never return a response)
+        # Notifications must never get a response.
         elif method.startswith("notifications/"):
             logger.debug("Handled client notification: %s", method)
             return None
 
-        # 3. List available tools
         elif method == "tools/list":
             return {
                 "jsonrpc": "2.0",
@@ -300,7 +298,6 @@ class MCPServer:
                 }
             }
 
-        # 4. Call a tool
         elif method == "tools/call":
             params = request.get("params", {})
             tool_name = params.get("name", "")
@@ -312,7 +309,6 @@ class MCPServer:
                 "result": result
             }
 
-        # 5. Ping
         elif method == "ping":
             return {
                 "jsonrpc": "2.0",
@@ -320,7 +316,6 @@ class MCPServer:
                 "result": {}
             }
 
-        # 6. Unknown method
         else:
             if msg_id is not None:
                 return {

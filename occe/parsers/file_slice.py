@@ -58,7 +58,6 @@ def slice_file_lines(
 
     selected_lines = lines[start - 1 : effective_end]
 
-    # Format output with line anchors
     fname = os.path.basename(filepath)
     header = (
         f"# [OCCE File Slice: {fname} (L{start}-L{effective_end} of {total_lines} lines)]\n"
