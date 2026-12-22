@@ -148,8 +148,11 @@ class CodeModeMCPServer:
             self.base_server.ledger.record_turn(input_tokens=estimate_tokens(formatted))
             return self.base_server._format_tool_response(formatted, is_error=is_err)
         except json.JSONDecodeError:
+            # The runner truncates oversized payloads, which leaves invalid JSON; a
+            # truncated failure must still be reported as an error.
             self.base_server.ledger.record_turn(input_tokens=estimate_tokens(stdout))
-            return self.base_server._format_tool_response(stdout, is_error=proc.returncode != 0)
+            failed = proc.returncode != 0 or stdout.startswith('{"ok":false')
+            return self.base_server._format_tool_response(stdout, is_error=failed)
 
     def handle_message(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         method = request.get("method", "")

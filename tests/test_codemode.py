@@ -170,3 +170,13 @@ def test_codemode_suppresses_inner_zone_alerts_and_counts_single_turn():
         assert srv.base_server.ledger.turn_count == 1
     finally:
         srv.stop()
+
+
+def test_codemode_truncated_failure_is_still_an_error():
+    srv = CodeModeMCPServer()
+    try:
+        res = srv.execute_ts('throw new Error("x".repeat(20000));')
+        assert res["isError"] is True
+        assert "chars truncated" in res["content"][0]["text"]
+    finally:
+        srv.stop()
