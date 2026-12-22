@@ -241,7 +241,7 @@ class MCPServer:
                     return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
 
                 max_lines = _int_arg(arguments, "max_lines", 60)
-                output, is_error = execute_shell_command(command, max_lines=max_lines)
+                output, is_error = execute_shell_command(command, max_lines=max_lines, cwd=self.workspace_root)
 
                 raw_tok = estimate_tokens(command) * 2 + 100
                 opt_tok = estimate_tokens(output)
@@ -255,7 +255,7 @@ class MCPServer:
                 if not command:
                     return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
 
-                report, is_error = run_test_suite(command)
+                report, is_error = run_test_suite(command, cwd=self.workspace_root)
                 opt_tok = estimate_tokens(report)
                 self.ledger.record_savings("test_compress", raw_tokens=opt_tok * 4, optimized_tokens=opt_tok)
                 self.ledger.record_turn(input_tokens=opt_tok)

@@ -403,3 +403,14 @@ def test_numeric_and_boolean_arguments_sent_as_strings(server, tmp_path, monkeyp
     monkeypatch.setattr("occe.server.generate_compact_diff", fake_diff)
     server.execute_tool("diff_compact", {"staged": "false", "exclude_generated": "false"})
     assert seen["staged"] is False and seen["exclude_generated"] is False
+
+
+def test_commands_run_in_the_initialized_workspace_root(server, tmp_path):
+    (tmp_path / "marker_for_occe.txt").write_text("x", encoding="utf-8")
+    server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                           "params": {"rootPath": str(tmp_path)}})
+    import os
+    listing = "Get-ChildItem -Name" if os.name == "nt" else "ls"
+    for tool in ("smart_exec", "test_compress"):
+        res = server.execute_tool(tool, {"command": listing})
+        assert "marker_for_occe.txt" in res["content"][0]["text"], tool
