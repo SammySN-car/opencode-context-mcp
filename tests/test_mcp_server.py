@@ -320,3 +320,64 @@ def test_mcp_ping(server):
     }
     resp = server.handle_message(req)
     assert resp["result"] == {}
+
+
+def _run_stdio(module: str, frames: list, timeout: float = 60.0) -> list:
+    """Drive a server module over real stdio pipes (raw UTF-8 bytes, like MCP clients send)."""
+    import os
+    import subprocess
+    import sys
+
+    payload = "".join(f if isinstance(f, str) else json.dumps(f, ensure_ascii=False) for f in frames)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    proc = subprocess.run(
+        [sys.executable, "-m", module],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        timeout=timeout,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        env=env,
+    )
+    return [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+
+
+def test_stdio_decodes_utf8_paths(tmp_path):
+    src = tmp_path / "café_模块.py"
+    src.write_text("def f():\n    return 1\n", encoding="utf-8")
+    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "code_skeleton", "arguments": {"path": str(src)}}}
+    (resp,) = _run_stdio("occe.server", [json.dumps(req, ensure_ascii=False) + "\n"])
+    assert resp["result"]["isError"] is False, resp
+    assert "café_模块.py" in resp["result"]["content"][0]["text"]
+
+
+def test_stdio_answers_every_request_even_malformed_ones():
+    frames = [
+        '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":null}\n',
+        "[1, 2]\n",
+        "not json\n",
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}\n',
+    ]
+    responses = _run_stdio("occe.server", frames)
+    by_id = {r.get("id"): r for r in responses}
+    assert by_id[1]["result"]["isError"] is True          # handled, not dropped
+    assert by_id[2]["result"] == {}                        # loop still alive afterwards
+    codes = sorted(r["error"]["code"] for r in responses if "error" in r)
+    assert codes == [-32700, -32600]
+
+
+def test_codemode_survives_bad_arguments():
+    import shutil
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    frames = [
+        '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_occe_ts",'
+        '"arguments":{"code":"return 1","timeout_ms":"fast"}}}\n',
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute_occe_ts",'
+        '"arguments":null}}\n',
+        '{"jsonrpc":"2.0","id":3,"method":"ping"}\n',
+    ]
+    by_id = {r.get("id"): r for r in _run_stdio("occe.codemode_server", frames)}
+    assert json.loads(by_id[1]["result"]["content"][0]["text"])["result"] == 1
+    assert by_id[2]["result"]["isError"] is True
+    assert by_id[3]["result"] == {}

@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from occe.protocol import PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION, TOOL_DEFINITIONS
 from occe.parsers.ast_skeleton import generate_python_skeleton, extract_symbol
@@ -49,6 +49,54 @@ def _list_available_symbols(source_code: str) -> List[str]:
         return symbols[:15]
     except Exception:
         return []
+
+
+def configure_stdio_utf8() -> None:
+    """MCP frames are UTF-8; Windows pipes default to the ANSI code page (cp1252),
+    which turned a path like 'café.py' into 'cafÃ©.py' before any tool saw it."""
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def dispatch_line(
+    handler: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+    line: str,
+) -> Optional[Dict[str, Any]]:
+    """Turn one stdio line into at most one JSON-RPC response.
+
+    A request that cannot be handled still gets an error response with its id, so the
+    client is never left waiting and the loop keeps serving later requests.
+    """
+    try:
+        request = json.loads(line)
+    except json.JSONDecodeError as e:
+        logger.error("JSON decode error: %s", e)
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32700, "message": "Parse error: Invalid JSON"},
+        }
+    if not isinstance(request, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected a JSON object"},
+        }
+    try:
+        return handler(request)
+    except Exception as e:
+        logger.exception("Error handling %s: %s", request.get("method"), e)
+        msg_id = request.get("id")
+        if msg_id is None:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "error": {"code": -32603, "message": f"Internal error: {e}"},
+        }
 
 
 class MCPServer:
@@ -257,7 +305,7 @@ class MCPServer:
         logger.debug("Received method: %s, id: %s", method, msg_id)
 
         if method == "initialize":
-            params = request.get("params", {})
+            params = request.get("params") or {}
             root_path = params.get("rootPath")
             root_uri = params.get("rootUri")
             if root_path and os.path.isdir(str(root_path)):
@@ -299,9 +347,9 @@ class MCPServer:
             }
 
         elif method == "tools/call":
-            params = request.get("params", {})
+            params = request.get("params") or {}
             tool_name = params.get("name", "")
-            arguments = params.get("arguments", {})
+            arguments = params.get("arguments") or {}
             result = self.execute_tool(tool_name, arguments)
             return {
                 "jsonrpc": "2.0",
@@ -331,6 +379,7 @@ class MCPServer:
     def run_stdio_loop(self) -> None:
         """Run standard I/O (stdio) event loop reading and writing JSON-RPC messages."""
         logger.info("%s v%s running on stdio transport", SERVER_NAME, SERVER_VERSION)
+        configure_stdio_utf8()
         while self.running:
             try:
                 line = sys.stdin.readline()
@@ -339,25 +388,12 @@ class MCPServer:
                 line = line.strip()
                 if not line:
                     continue
-
-                request = json.loads(line)
-                response = self.handle_message(request)
+                response = dispatch_line(self.handle_message, line)
                 if response is not None:
                     sys.stdout.write(json.dumps(response) + "\n")
                     sys.stdout.flush()
-
-            except json.JSONDecodeError as e:
-                logger.error("JSON decode error: %s", e)
-                err_resp = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": "Parse error: Invalid JSON"}
-                }
-                sys.stdout.write(json.dumps(err_resp) + "\n")
-                sys.stdout.flush()
             except Exception as e:
                 logger.exception("Unexpected error in stdio loop: %s", e)
-
 
 def main():
     """Main entrypoint for the OCCE MCP server CLI."""
