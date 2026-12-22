@@ -8,10 +8,9 @@ exact failure tracebacks, assertion messages, collection errors, and line number
 from __future__ import annotations
 
 import re
-import subprocess
 from typing import Optional, Tuple
 
-from occe.parsers.noise_gate import strip_ansi, sanitize_terminal_output
+from occe.parsers.noise_gate import run_shell, sanitize_terminal_output, strip_ansi
 
 
 def compress_pytest_output(raw_output: str) -> str:
@@ -220,38 +219,12 @@ def run_test_suite(
     Returns:
         (compressed_report, is_error)
     """
-    import os
     try:
-        if os.name == "nt":
-            args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
-            proc = subprocess.run(
-                args,
-                shell=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-                timeout=timeout
-            )
-        else:
-            bash_path = "/bin/bash" if os.path.exists("/bin/bash") else None
-            proc = subprocess.run(
-                command,
-                shell=True,
-                executable=bash_path,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-                timeout=timeout
-            )
-        combined_output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-        compressed = compress_test_output(combined_output, command_hint=command)
-        is_error = proc.returncode != 0
-        return compressed, is_error
-    except subprocess.TimeoutExpired:
-        return f"[OCCE Test Error: Test command timed out after {timeout}s]", True
+        combined_output, returncode = run_shell(command, cwd=cwd, timeout=timeout)
     except Exception as e:
         return f"[OCCE Test Execution Error: {str(e)}]", True
+    if returncode is None:
+        msg = f"[OCCE Test Error: Test command timed out after {timeout}s]"
+        partial = sanitize_terminal_output(combined_output, max_lines=40)
+        return (msg + "\n\n" + partial if partial else msg), True
+    return compress_test_output(combined_output, command_hint=command), returncode != 0

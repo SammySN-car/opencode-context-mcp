@@ -13,6 +13,7 @@ def _git_out(args: List[str], cwd: Optional[str]) -> str:
     try:
         proc = subprocess.run(
             ["git", *args],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

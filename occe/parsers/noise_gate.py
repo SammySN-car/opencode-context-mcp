@@ -7,7 +7,9 @@ saliency-preserving head/tail truncation.
 
 from __future__ import annotations
 
+import os
 import re
+import signal
 import subprocess
 from typing import Optional, Tuple
 
@@ -127,6 +129,81 @@ def sanitize_terminal_output(raw_text: str, max_lines: int = 60) -> str:
     return step4
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Kill a shell and everything it spawned.
+
+    Killing only the shell leaves grandchildren (a dev server, `ping`, a test runner)
+    holding the stdout pipe, so reading the output would block until they exit.
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def run_shell(
+    command: str,
+    cwd: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Tuple[str, Optional[int]]:
+    """Run a command line (PowerShell on Windows, bash/sh elsewhere).
+
+    stdin is closed so an interactive command cannot read the MCP JSON-RPC stream
+    this server is attached to, and a timeout kills the whole process tree.
+
+    Returns:
+        (combined stdout+stderr, returncode), returncode None when it timed out
+        (the output is then whatever was produced before the kill).
+    """
+    if os.name == "nt":
+        popen_args: dict = {
+            "args": ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            "shell": False,
+        }
+    else:
+        popen_args = {
+            "args": command,
+            "shell": True,
+            "executable": "/bin/bash" if os.path.exists("/bin/bash") else None,
+            "start_new_session": True,
+        }
+    proc = subprocess.Popen(
+        **popen_args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
+    )
+    returncode: Optional[int]
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        returncode = proc.returncode
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", ""
+        returncode = None
+    combined = (stdout or "") + ("\n" + stderr if stderr else "")
+    return combined, returncode
+
+
 def execute_shell_command(
     command: str,
     max_lines: int = 60,
@@ -142,38 +219,12 @@ def execute_shell_command(
     Returns:
         (sanitized_output, is_error)
     """
-    import os
     try:
-        if os.name == "nt":
-            args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
-            proc = subprocess.run(
-                args,
-                shell=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-                timeout=timeout
-            )
-        else:
-            bash_path = "/bin/bash" if os.path.exists("/bin/bash") else None
-            proc = subprocess.run(
-                command,
-                shell=True,
-                executable=bash_path,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-                timeout=timeout
-            )
-        combined_output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-        sanitized = sanitize_terminal_output(combined_output, max_lines=max_lines)
-        is_error = proc.returncode != 0
-        return sanitized, is_error
-    except subprocess.TimeoutExpired:
-        return f"[OCCE Error: Command timed out after {timeout} seconds]", True
+        combined_output, returncode = run_shell(command, cwd=cwd, timeout=timeout)
     except Exception as e:
         return f"[OCCE Execution Error: {str(e)}]", True
+    sanitized = sanitize_terminal_output(combined_output, max_lines=max_lines)
+    if returncode is None:
+        msg = f"[OCCE Error: Command timed out after {timeout} seconds]"
+        return (msg + "\n\n" + sanitized if sanitized else msg), True
+    return sanitized, returncode != 0
