@@ -178,3 +178,18 @@ def test_execute_shell_command_does_not_read_server_stdin():
     lines = out.strip().splitlines()
     assert lines[-2] == "0"
     assert lines[-1] == "server-still-has:" + frame.strip()
+
+
+def test_noise_filter_keeps_error_lines_that_mention_downloading():
+    text = (
+        "ERROR: HTTP error 404 while Downloading https://example.invalid/pkg.whl\n"
+        "OSError: failed Extracting data.zip: corrupt\n"
+        "  Downloading requests-2.32.0-py3-none-any.whl (64 kB)\n"
+        "[2/4] Fetching packages...\n"
+        "done"
+    )
+    out = filter_package_noise(text)
+    assert "HTTP error 404 while Downloading" in out
+    assert "failed Extracting data.zip" in out
+    assert "requests-2.32.0" not in out
+    assert "Fetching packages" not in out

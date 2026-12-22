@@ -23,18 +23,24 @@ OSC_ESCAPE_RE = re.compile(
     r'\x1B\][0-9]+;[^\x07\x1B]*?(?:\x07|\x1B\\)'
 )
 
-# Regex matching dynamic progress bars, spinners, and package manager download streams
+# Regex matching dynamic progress bars, spinners, and package manager download streams.
+# Bar/spinner glyphs are noise wherever they appear; the word-based patterns only count
+# when they *start* a line, so an error such as "HTTP 404 while Downloading x.whl" survives.
 PACKAGE_NOISE_RE = re.compile(
-    r'(?:\r|^)[^\n]*?(?:'
+    r'(?:\r|^)(?:'
+    r'[^\n]*?(?:'
     r'\[=+>?\s*\]|'                       # Progress bars: [===>   ]
     r'\|[█\s]+\|\s*\d+/\d+|'              # Pip Unicode bars: |████   | 4/10
     r'\d+%\s*\|\s*[\d/]+|'                # Percentage counters: 45% | 12/25
     r'⸨[░▒▓█\s]+⸩|'                       # NPM progress glyphs: ⸨░░░░░░⸩
-    r'⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|'              # Braille spinners
+    r'⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏'               # Braille spinners
+    r')'
+    r'|[ \t]*(?:\[\d+/\d+\]\s*)?(?:'
     r'Compiling\s+[\w\-]+\s+v\d+|'        # Cargo intermediate compilation lines
-    r'Fetching\s+package\s+|'             # Yarn fetching lines
+    r'Fetching\s+packages?\b|'             # Yarn fetching lines ([2/4] Fetching packages...)
     r'Downloading\s+[\w\.\-]+|'           # Pip download lines
     r'Extracting\s+[\w\.\-]+'             # Archive extraction lines
+    r')'
     r')[^\n]*',
     re.MULTILINE | re.IGNORECASE
 )
