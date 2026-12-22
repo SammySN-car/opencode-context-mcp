@@ -1,6 +1,5 @@
 """Unit tests for the terminal noise-gate and sanitization pipeline."""
 
-import pytest
 from occe.parsers.noise_gate import (
     strip_ansi,
     collapse_carriage_returns,
@@ -125,3 +124,72 @@ def test_execute_shell_command_powershell_syntax():
         output, is_error = execute_shell_command("echo 'Unix Native In OCCE'")
         assert not is_error
         assert "Unix Native In OCCE" in output
+
+
+def _sleeping_grandchild(seconds: int) -> str:
+    """A command whose sleeping process is a grandchild of the shell, not the shell itself."""
+    import os
+    if os.name == "nt":
+        return f'cmd /c "ping -n {seconds + 1} 127.0.0.1 > nul"'
+    return f"(sleep {seconds}; echo late)"
+
+
+def test_execute_shell_command_timeout_kills_grandchildren():
+    import time
+    from occe.parsers.test_reducers import run_test_suite
+
+    for run in (
+        lambda: execute_shell_command(_sleeping_grandchild(15), timeout=1),
+        lambda: run_test_suite(_sleeping_grandchild(15), timeout=1),
+    ):
+        started = time.monotonic()
+        output, is_error = run()
+        assert is_error
+        assert "timed out" in output
+        assert time.monotonic() - started < 10, "timeout waited for the grandchild to exit"
+
+
+def test_execute_shell_command_does_not_read_server_stdin():
+    """A command that reads stdin must not consume the JSON-RPC stream the server lives on."""
+    import os
+    import subprocess
+    import sys
+
+    py = f'& "{sys.executable}"' if os.name == "nt" else f'"{sys.executable}"'
+    inner = f'{py} -c "import sys; print(len(sys.stdin.read()))"'
+    script = (
+        "from occe.parsers.noise_gate import execute_shell_command\n"
+        f"print(execute_shell_command({inner!r}, timeout=20)[0])\n"
+        "import sys\n"
+        "print('server-still-has:' + sys.stdin.read().strip())\n"
+    )
+    frame = '{"jsonrpc": "2.0", "id": 7, "method": "ping"}\n'
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    )
+    try:
+        out, _ = proc.communicate(input=frame, timeout=30)
+    finally:
+        proc.kill()
+    lines = out.strip().splitlines()
+    assert lines[-2] == "0"
+    assert lines[-1] == "server-still-has:" + frame.strip()
+
+
+def test_noise_filter_keeps_error_lines_that_mention_downloading():
+    text = (
+        "ERROR: HTTP error 404 while Downloading https://example.invalid/pkg.whl\n"
+        "OSError: failed Extracting data.zip: corrupt\n"
+        "  Downloading requests-2.32.0-py3-none-any.whl (64 kB)\n"
+        "[2/4] Fetching packages...\n"
+        "done"
+    )
+    out = filter_package_noise(text)
+    assert "HTTP error 404 while Downloading" in out
+    assert "failed Extracting data.zip" in out
+    assert "requests-2.32.0" not in out
+    assert "Fetching packages" not in out

@@ -58,7 +58,6 @@ def slice_file_lines(
 
     selected_lines = lines[start - 1 : effective_end]
 
-    # Format output with line anchors
     fname = os.path.basename(filepath)
     header = (
         f"# [OCCE File Slice: {fname} (L{start}-L{effective_end} of {total_lines} lines)]\n"
@@ -71,6 +70,9 @@ def slice_file_lines(
     footer = ""
     if effective_end < total_lines:
         remaining = total_lines - effective_end
-        footer = f"\n# [... {remaining} remaining lines omitted. Use start_line={effective_end + 1} to continue ...]"
+        footer = (
+            f"\n# [... {remaining} remaining lines omitted. "
+            f"Use start_line={effective_end + 1} to continue ...]"
+        )
 
     return header + "\n".join(formatted) + footer, False

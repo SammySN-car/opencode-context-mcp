@@ -5,8 +5,6 @@ edit accuracy, or debugging capability of autonomous coding agents.
 """
 
 import ast
-import json
-import pytest
 from occe.parsers.ast_skeleton import generate_python_skeleton, extract_symbol
 from occe.parsers.file_slice import slice_file_lines
 from occe.parsers.test_reducers import compress_pytest_output

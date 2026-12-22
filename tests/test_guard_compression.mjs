@@ -39,4 +39,13 @@ const resFailRuff = processToolOutput("shell", failRuff);
 assert.strictEqual(resFailRuff, failRuff);
 console.log("[PASS] Failing Ruff checks preserved 100%");
 
+// 7. Chained commands: a passing linter or clean git status must not hide later output
+const ruffThenPytest = "All checks passed!\n================ FAILURES ================\nassert 1 == 2\n1 failed in 0.10s\n";
+assert.strictEqual(processToolOutput("shell", ruffThenPytest), ruffThenPytest);
+const gitThenTests = "On branch main\nnothing to commit, working tree clean\nFAIL src/app.test.js\n  expected 1 to be 2\n";
+assert.strictEqual(processToolOutput("bash", gitThenTests), gitThenTests);
+const longClean = "On branch main\nYour branch is up to date with 'origin/main'.\n\nnothing to commit, working tree clean\n";
+assert.strictEqual(processToolOutput("shell", longClean), "[OCCE Guard: Git working tree clean on current branch]");
+console.log("[PASS] Chained command output is never collapsed to a linter/git summary");
+
 console.log("\n>>> ALL OCCE-GUARD COMPRESSION & FIDELITY TESTS PASSED! <<<");

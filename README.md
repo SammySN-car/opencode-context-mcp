@@ -1,6 +1,6 @@
 # OpenCode Context Optimizer (OCCE)
 
-[![Tests](https://img.shields.io/badge/tests-75%20passed-success)](tests/)
+[![CI](https://github.com/SammySN-car/opencode-context-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/SammySN-car/opencode-context-mcp/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/badge/coverage-91%25-brightgreen)](tests/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
 [![Protocol](https://img.shields.io/badge/MCP-2024--11--05-orange)](https://modelcontextprotocol.io)
@@ -233,15 +233,26 @@ flowchart TD
 
 ## Running Tests
 
-OCCE includes a comprehensive 75-test verification suite covering AST transformations, regex noise suppression, test parsing for 4 frameworks, line-range slicing, quality fidelity benchmarks, JSON-RPC wire protocol compliance, and TypeScript Code-Mode V8 sandbox isolation:
+The suite covers AST transformations, noise suppression, test parsing for 4 frameworks,
+line-range slicing, quality fidelity, JSON-RPC wire protocol (over real stdio pipes), and
+the TypeScript Code-Mode sandbox. CI runs it on Python 3.10-3.13 (Ubuntu) and 3.13 (Windows):
 
 ```bash
-# Run all 75 tests
-pytest -v
-
-# Run node.js guard hook compression tests
-node tests/test_guard_compression.mjs
+pip install -e ".[dev]" ruff
+ruff check .
+pytest -q
+node tests/test_guard_compression.mjs   # companion plugin; Node 22+ also needed for code-mode tests
 ```
+
+Behaviour notes:
+
+- `smart_exec` / `test_compress` close the child's stdin (it is the JSON-RPC stream) and, on
+  timeout, kill the whole process tree and return the partial output after the timeout message.
+  They run in the workspace root when the client sends `rootPath`/`rootUri`.
+- `diff_compact` keeps whitespace/indentation changes (only CR-at-EOL differences are ignored)
+  and lists untracked files on whole-tree calls.
+- Numeric and boolean tool arguments may be sent as strings (`"40"`, `"false"`).
+- Malformed frames get a JSON-RPC error (`-32600`/`-32603`) instead of being dropped; stdio is UTF-8.
 
 ---
 

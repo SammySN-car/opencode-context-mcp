@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from occe.protocol import PROTOCOL_VERSION, SERVER_NAME
 from occe.rpc_bridge import HostRPCBridge
-from occe.server import MCPServer
+from occe.server import MCPServer, configure_stdio_utf8, dispatch_line
 from occe.state.ledger import estimate_tokens
 
 logger = logging.getLogger("occe.codemode")
@@ -148,8 +148,11 @@ class CodeModeMCPServer:
             self.base_server.ledger.record_turn(input_tokens=estimate_tokens(formatted))
             return self.base_server._format_tool_response(formatted, is_error=is_err)
         except json.JSONDecodeError:
+            # The runner truncates oversized payloads, which leaves invalid JSON; a
+            # truncated failure must still be reported as an error.
             self.base_server.ledger.record_turn(input_tokens=estimate_tokens(stdout))
-            return self.base_server._format_tool_response(stdout, is_error=proc.returncode != 0)
+            failed = proc.returncode != 0 or stdout.startswith('{"ok":false')
+            return self.base_server._format_tool_response(stdout, is_error=failed)
 
     def handle_message(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         method = request.get("method", "")
@@ -176,9 +179,9 @@ class CodeModeMCPServer:
             }
 
         if method == "tools/call":
-            params = request.get("params", {})
+            params = request.get("params") or {}
             tool_name = params.get("name", "")
-            arguments = params.get("arguments", {})
+            arguments = params.get("arguments") or {}
             if tool_name != "execute_occe_ts":
                 res = self.base_server._format_tool_response(
                     f"[OCCE CodeMode Error: Unknown tool '{tool_name}'. Use 'execute_occe_ts'.]",
@@ -186,7 +189,10 @@ class CodeModeMCPServer:
                 )
             else:
                 code = str(arguments.get("code", ""))
-                timeout_ms = int(arguments.get("timeout_ms", 30_000))
+                try:
+                    timeout_ms = int(arguments.get("timeout_ms", 60_000))
+                except (TypeError, ValueError):
+                    timeout_ms = 60_000
                 res = self.execute_ts(code, timeout_ms=timeout_ms)
             return {"jsonrpc": "2.0", "id": msg_id, "result": res}
 
@@ -194,6 +200,7 @@ class CodeModeMCPServer:
 
     def run_stdio_loop(self) -> None:
         logger.info("%s-codemode v0.3.0 running on stdio transport", SERVER_NAME)
+        configure_stdio_utf8()
         self.start_bridge()
         try:
             while self.running:
@@ -203,19 +210,9 @@ class CodeModeMCPServer:
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    request = json.loads(line)
-                    response = self.handle_message(request)
-                    if response is not None:
-                        sys.stdout.write(json.dumps(response) + "\n")
-                        sys.stdout.flush()
-                except json.JSONDecodeError as e:
-                    err_resp = {
-                        "jsonrpc": "2.0",
-                        "id": None,
-                        "error": {"code": -32700, "message": f"Parse error: {e}"},
-                    }
-                    sys.stdout.write(json.dumps(err_resp) + "\n")
+                response = dispatch_line(self.handle_message, line)
+                if response is not None:
+                    sys.stdout.write(json.dumps(response) + "\n")
                     sys.stdout.flush()
         finally:
             self.stop()

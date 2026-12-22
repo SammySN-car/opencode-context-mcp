@@ -1,6 +1,5 @@
 """Unit tests for token ledger, attention zone monitor, and tombstone tracker."""
 
-import pytest
 from occe.state.ledger import TokenLedger, AttentionZone, estimate_tokens
 from occe.state.tombstone import TombstoneTracker
 
@@ -55,7 +54,7 @@ def test_tombstone_tracker():
     assert not r1.is_tombstoned
 
     # Turn 2: Read db.py (2,000 tokens)
-    r2 = tracker.record_read(turn=2, filepath="src/db.py", token_count=2_000)
+    tracker.record_read(turn=2, filepath="src/db.py", token_count=2_000)
 
     # Active reads: 5,500 tokens
     active = tracker.get_active_reads()

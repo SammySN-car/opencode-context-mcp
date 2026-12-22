@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from occe.protocol import PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION, TOOL_DEFINITIONS
 from occe.parsers.ast_skeleton import generate_python_skeleton, extract_symbol
@@ -51,6 +51,73 @@ def _list_available_symbols(source_code: str) -> List[str]:
         return []
 
 
+def configure_stdio_utf8() -> None:
+    """MCP frames are UTF-8; Windows pipes default to the ANSI code page (cp1252),
+    which turned a path like 'café.py' into 'cafÃ©.py' before any tool saw it."""
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def dispatch_line(
+    handler: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+    line: str,
+) -> Optional[Dict[str, Any]]:
+    """Turn one stdio line into at most one JSON-RPC response.
+
+    A request that cannot be handled still gets an error response with its id, so the
+    client is never left waiting and the loop keeps serving later requests.
+    """
+    try:
+        request = json.loads(line)
+    except json.JSONDecodeError as e:
+        logger.error("JSON decode error: %s", e)
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32700, "message": "Parse error: Invalid JSON"},
+        }
+    if not isinstance(request, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected a JSON object"},
+        }
+    try:
+        return handler(request)
+    except Exception as e:
+        logger.exception("Error handling %s: %s", request.get("method"), e)
+        msg_id = request.get("id")
+        if msg_id is None:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "error": {"code": -32603, "message": f"Internal error: {e}"},
+        }
+
+
+def _int_arg(arguments: Dict[str, Any], key: str, default: Optional[int], minimum: int = 1) -> Optional[int]:
+    """Read an integer argument; LLM clients often send numbers as strings ("40")."""
+    value = arguments.get(key, default)
+    if value is None or value == "":
+        return default
+    try:
+        return max(minimum, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _bool_arg(arguments: Dict[str, Any], key: str, default: bool) -> bool:
+    """Read a boolean argument; bool("false") is True, so strings are parsed."""
+    value = arguments.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 class MCPServer:
     """Zero-dependency Model Context Protocol server communicating via stdio."""
 
@@ -86,13 +153,16 @@ class MCPServer:
         if not self.suppress_zone_notices:
             if zone == AttentionZone.YELLOW:
                 final_text += (
-                    f"\n\n[OCCE Notice: Session context in YELLOW ZONE (~{self.ledger.total_context_tokens:,} tokens). "
+                    f"\n\n[OCCE Notice: Session context in YELLOW ZONE "
+                    f"(~{self.ledger.total_context_tokens:,} tokens). "
                     f"Attention fading. Prefer code_skeleton & test_compress over raw reads.]"
                 )
             elif zone == AttentionZone.RED:
                 final_text += (
-                    f"\n\n[OCCE ALERT: Session context in RED ZONE (~{self.ledger.total_context_tokens:,} tokens). "
-                    f"High risk of Zen rate limit lockout & hallucinated edits! Run /compact or restart session.]"
+                    f"\n\n[OCCE ALERT: Session context in RED ZONE "
+                    f"(~{self.ledger.total_context_tokens:,} tokens). "
+                    "High risk of Zen rate limit lockout & hallucinated edits! "
+                    "Run /compact or restart session.]"
                 )
 
         return {
@@ -105,33 +175,41 @@ class MCPServer:
             "isError": is_error
         }
 
+    def _error(self, text: str) -> Dict[str, Any]:
+        return self._format_tool_response(text, is_error=True)
+
     def execute_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute one of the registered OCCE tools."""
         try:
             if name == "code_skeleton":
                 raw_path = str(arguments.get("path", "")).strip().strip("'\"")
                 if not raw_path:
-                    return self._format_tool_response("[OCCE Error: Parameter 'path' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'path' is required]")
 
                 resolved_path = self._resolve_path(raw_path)
                 if not resolved_path:
                     abs_p = os.path.abspath(raw_path)
-                    return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
+                    return self._error(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']")
 
                 with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
 
-                depth = arguments.get("depth", 3)
+                depth = _int_arg(arguments, "depth", 3)
                 skeleton = generate_python_skeleton(content, max_depth=depth)
 
                 raw_tok = estimate_tokens(content)
                 opt_tok = estimate_tokens(skeleton)
                 self.ledger.record_savings("code_skeleton", raw_tok, opt_tok)
                 self.ledger.record_turn(input_tokens=opt_tok)
-                self.tombstones.record_read(turn=self.ledger.turn_count, filepath=resolved_path, token_count=opt_tok)
+                self.tombstones.record_read(
+                    turn=self.ledger.turn_count, filepath=resolved_path, token_count=opt_tok
+                )
 
                 reduction = ((raw_tok - opt_tok) / raw_tok) * 100 if raw_tok > 0 else 0
-                header = f"# [OCCE AST Skeleton: {os.path.basename(resolved_path)} | ~{raw_tok} -> ~{opt_tok} tokens ({reduction:.1f}% saved)]\n"
+                header = (
+                    f"# [OCCE AST Skeleton: {os.path.basename(resolved_path)} | "
+                    f"~{raw_tok} -> ~{opt_tok} tokens ({reduction:.1f}% saved)]\n"
+                )
                 return self._format_tool_response(header + skeleton)
 
             elif name == "symbol_slice":
@@ -139,14 +217,14 @@ class MCPServer:
                 symbol = str(arguments.get("symbol", "")).strip()
 
                 if not raw_path:
-                    return self._format_tool_response("[OCCE Error: Parameter 'path' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'path' is required]")
                 if not symbol:
-                    return self._format_tool_response("[OCCE Error: Parameter 'symbol' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'symbol' is required]")
 
                 resolved_path = self._resolve_path(raw_path)
                 if not resolved_path:
                     abs_p = os.path.abspath(raw_path)
-                    return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
+                    return self._error(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']")
 
                 with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
@@ -165,16 +243,20 @@ class MCPServer:
                 self.ledger.record_savings("symbol_slice", raw_tok, opt_tok)
                 self.ledger.record_turn(input_tokens=opt_tok)
 
-                header = f"# [OCCE Symbol Slice: '{symbol}' in {os.path.basename(raw_path)} | ~{opt_tok} tokens]\n"
+                header = (
+                    f"# [OCCE Symbol Slice: '{symbol}' in {os.path.basename(raw_path)} | ~{opt_tok} tokens]\n"
+                )
                 return self._format_tool_response(header + slice_code)
 
             elif name == "smart_exec":
                 command = arguments.get("command")
                 if not command:
-                    return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'command' is required]")
 
-                max_lines = arguments.get("max_lines", 60)
-                output, is_error = execute_shell_command(command, max_lines=max_lines)
+                max_lines = _int_arg(arguments, "max_lines", 60)
+                output, is_error = execute_shell_command(
+                    command, max_lines=max_lines, cwd=self.workspace_root
+                )
 
                 raw_tok = estimate_tokens(command) * 2 + 100
                 opt_tok = estimate_tokens(output)
@@ -186,9 +268,9 @@ class MCPServer:
             elif name == "test_compress":
                 command = arguments.get("command")
                 if not command:
-                    return self._format_tool_response("[OCCE Error: Parameter 'command' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'command' is required]")
 
-                report, is_error = run_test_suite(command)
+                report, is_error = run_test_suite(command, cwd=self.workspace_root)
                 opt_tok = estimate_tokens(report)
                 self.ledger.record_savings("test_compress", raw_tokens=opt_tok * 4, optimized_tokens=opt_tok)
                 self.ledger.record_turn(input_tokens=opt_tok)
@@ -197,13 +279,13 @@ class MCPServer:
 
             elif name == "diff_compact":
                 filepath = arguments.get("filepath")
-                staged = arguments.get("staged", False)
-                exclude_generated = arguments.get("exclude_generated", True)
+                staged = _bool_arg(arguments, "staged", False)
+                exclude_generated = _bool_arg(arguments, "exclude_generated", True)
                 diff_text, is_error = generate_compact_diff(
                     filepath=filepath,
                     staged=staged,
                     cwd=self.workspace_root,
-                    exclude_generated=bool(exclude_generated),
+                    exclude_generated=exclude_generated,
                 )
 
                 opt_tok = estimate_tokens(diff_text)
@@ -215,16 +297,16 @@ class MCPServer:
             elif name == "file_slice":
                 raw_path = str(arguments.get("path", "")).strip().strip("'\"")
                 if not raw_path:
-                    return self._format_tool_response("[OCCE Error: Parameter 'path' is required]", is_error=True)
+                    return self._error("[OCCE Error: Parameter 'path' is required]")
 
                 resolved_path = self._resolve_path(raw_path)
                 if not resolved_path:
                     abs_p = os.path.abspath(raw_path)
-                    return self._format_tool_response(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']", is_error=True)
+                    return self._error(f"[OCCE Error: File '{raw_path}' not found at '{abs_p}']")
 
-                start_line = arguments.get("start_line", 1)
-                end_line = arguments.get("end_line")
-                max_lines = arguments.get("max_lines", 60)
+                start_line = _int_arg(arguments, "start_line", 1)
+                end_line = _int_arg(arguments, "end_line", None)
+                max_lines = _int_arg(arguments, "max_lines", 60)
 
                 slice_text, is_error = slice_file_lines(
                     filepath=resolved_path,
@@ -243,11 +325,11 @@ class MCPServer:
                 return self._format_tool_response(report)
 
             else:
-                return self._format_tool_response(f"[OCCE Error: Tool '{name}' not found]", is_error=True)
+                return self._error(f"[OCCE Error: Tool '{name}' not found]")
 
         except Exception as e:
             logger.exception("Error executing tool %s: %s", name, e)
-            return self._format_tool_response(f"[OCCE Unexpected Error: {str(e)}]", is_error=True)
+            return self._error(f"[OCCE Unexpected Error: {str(e)}]")
 
     def handle_message(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Process a single incoming JSON-RPC request or notification."""
@@ -256,16 +338,16 @@ class MCPServer:
 
         logger.debug("Received method: %s, id: %s", method, msg_id)
 
-        # 1. Initialization Handshake
         if method == "initialize":
-            params = request.get("params", {})
+            params = request.get("params") or {}
             root_path = params.get("rootPath")
             root_uri = params.get("rootUri")
             if root_path and os.path.isdir(str(root_path)):
                 self.workspace_root = os.path.abspath(str(root_path))
             elif root_uri and str(root_uri).startswith("file://"):
                 parsed = urllib.parse.unquote(str(root_uri)[7:])
-                if sys.platform == "win32" and parsed.startswith("/") and len(parsed) > 2 and parsed[2] == ":":
+                is_drive_path = len(parsed) > 2 and parsed.startswith("/") and parsed[2] == ":"
+                if sys.platform == "win32" and is_drive_path:
                     parsed = parsed[1:]
                 if os.path.isdir(parsed):
                     self.workspace_root = os.path.abspath(parsed)
@@ -285,12 +367,11 @@ class MCPServer:
                 }
             }
 
-        # 2. Client notifications (must never return a response)
+        # Notifications must never get a response.
         elif method.startswith("notifications/"):
             logger.debug("Handled client notification: %s", method)
             return None
 
-        # 3. List available tools
         elif method == "tools/list":
             return {
                 "jsonrpc": "2.0",
@@ -300,11 +381,10 @@ class MCPServer:
                 }
             }
 
-        # 4. Call a tool
         elif method == "tools/call":
-            params = request.get("params", {})
+            params = request.get("params") or {}
             tool_name = params.get("name", "")
-            arguments = params.get("arguments", {})
+            arguments = params.get("arguments") or {}
             result = self.execute_tool(tool_name, arguments)
             return {
                 "jsonrpc": "2.0",
@@ -312,7 +392,6 @@ class MCPServer:
                 "result": result
             }
 
-        # 5. Ping
         elif method == "ping":
             return {
                 "jsonrpc": "2.0",
@@ -320,7 +399,6 @@ class MCPServer:
                 "result": {}
             }
 
-        # 6. Unknown method
         else:
             if msg_id is not None:
                 return {
@@ -336,6 +414,7 @@ class MCPServer:
     def run_stdio_loop(self) -> None:
         """Run standard I/O (stdio) event loop reading and writing JSON-RPC messages."""
         logger.info("%s v%s running on stdio transport", SERVER_NAME, SERVER_VERSION)
+        configure_stdio_utf8()
         while self.running:
             try:
                 line = sys.stdin.readline()
@@ -344,25 +423,12 @@ class MCPServer:
                 line = line.strip()
                 if not line:
                     continue
-
-                request = json.loads(line)
-                response = self.handle_message(request)
+                response = dispatch_line(self.handle_message, line)
                 if response is not None:
                     sys.stdout.write(json.dumps(response) + "\n")
                     sys.stdout.flush()
-
-            except json.JSONDecodeError as e:
-                logger.error("JSON decode error: %s", e)
-                err_resp = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": "Parse error: Invalid JSON"}
-                }
-                sys.stdout.write(json.dumps(err_resp) + "\n")
-                sys.stdout.flush()
             except Exception as e:
                 logger.exception("Unexpected error in stdio loop: %s", e)
-
 
 def main():
     """Main entrypoint for the OCCE MCP server CLI."""

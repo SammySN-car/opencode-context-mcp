@@ -8,10 +8,9 @@ exact failure tracebacks, assertion messages, collection errors, and line number
 from __future__ import annotations
 
 import re
-import subprocess
 from typing import Optional, Tuple
 
-from occe.parsers.noise_gate import strip_ansi, sanitize_terminal_output
+from occe.parsers.noise_gate import run_shell, sanitize_terminal_output, strip_ansi
 
 
 def compress_pytest_output(raw_output: str) -> str:
@@ -19,7 +18,9 @@ def compress_pytest_output(raw_output: str) -> str:
     clean = strip_ansi(raw_output)
 
     pass_match = re.search(r'(?:=+\s*)?(\d+)\s+passed[^\n]*in\s+([\d\.]+)s(?:\s*=+)?', clean)
-    fail_match = re.search(r'(?:=+\s*)?(\d+)\s+failed(?:,\s*(\d+)\s+passed)?[^\n]*in\s+([\d\.]+)s(?:\s*=+)?', clean)
+    fail_match = re.search(
+        r'(?:=+\s*)?(\d+)\s+failed(?:,\s*(\d+)\s+passed)?[^\n]*in\s+([\d\.]+)s(?:\s*=+)?', clean
+    )
     error_match = re.search(r'(?:=+\s*)?(\d+)\s+error[s]?[^\n]*(?:in\s+([\d\.]+)s)?(?:\s*=+)?', clean)
 
     # 1. Complete success without failures or errors
@@ -27,7 +28,7 @@ def compress_pytest_output(raw_output: str) -> str:
         return f"[OCCE Pytest: ALL {pass_match.group(1)} TESTS PASSED in {pass_match.group(2)}s]"
 
     # 2. Collection or runtime ERRORS present (e.g., import errors or broken syntax)
-    if "==================================== ERRORS ====================================" in clean or "=== ERRORS ===" in clean:
+    if "=== ERRORS ===" in clean or re.search(r'=+ ERRORS =+', clean):
         parts = re.split(r'=+\s*ERRORS\s*=+', clean)
         if len(parts) > 1:
             err_body = parts[1]
@@ -86,7 +87,6 @@ def compress_go_test(raw_output: str) -> str:
     clean = strip_ansi(raw_output)
     lines = clean.splitlines()
 
-    # Check if any failure exists
     has_failure = any(line.startswith("FAIL") or "--- FAIL:" in line for line in lines)
 
     if not has_failure:
@@ -156,9 +156,29 @@ def compress_jest_output(raw_output: str) -> str:
     return sanitize_terminal_output(clean, max_lines=45)
 
 
+_LINTER_SUMMARY_LINE = re.compile(
+    r'^(?:All checks passed!.*'
+    r'|\d+\s+files?\s+(?:re)?formatted.*'
+    r'|\d+\s+files?\s+left unchanged.*'
+    r'|Success:\s+no issues found.*)$'
+)
+
+
+def _only_linter_summary(clean: str) -> bool:
+    """True when every non-blank line is a linter success summary.
+
+    Output of a chained command ("ruff check . ; pytest") also contains the ruff line;
+    collapsing it to "All checks passed" would hide the pytest failures after it.
+    """
+    lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+    return bool(lines) and all(_LINTER_SUMMARY_LINE.match(ln) for ln in lines)
+
+
 def compress_linter_output(raw_output: str, command_hint: Optional[str] = None) -> Optional[str]:
-    """Compress linter/typechecker outputs (ruff, mypy, eslint)."""
+    """Compress linter/typechecker success outputs (ruff, mypy); None if not one."""
     clean = strip_ansi(raw_output)
+    if not _only_linter_summary(clean):
+        return None
     hint = (command_hint or "").lower()
 
     # Ruff check/format
@@ -167,8 +187,10 @@ def compress_linter_output(raw_output: str, command_hint: Optional[str] = None) 
             match = re.search(r'All checks passed![^\n]*', clean)
             summary = match.group(0) if match else "All checks passed!"
             return f"[OCCE Ruff: {summary}]"
-        elif "1 file formatted" in clean or "left unchanged" in clean:
-            match = re.search(r'\d+\s+files?\s+(?:re)?formatted[^\n]*', clean)
+        elif "formatted" in clean or "left unchanged" in clean:
+            match = re.search(
+                r'\d+\s+files?\s+(?:re)?formatted[^\n]*|\d+\s+files?\s+left unchanged[^\n]*', clean
+            )
             summary = match.group(0) if match else "Formatting complete"
             return f"[OCCE Ruff Format: {summary}]"
 
@@ -195,17 +217,26 @@ def compress_test_output(raw_output: str, command_hint: Optional[str] = None) ->
     if linter_res:
         return linter_res
 
-    # Pytest (native, uv run, python -m pytest)
-    if "pytest" in hint or "test_" in hint or "=== FAILURES ===" in raw_output or "passed in " in raw_output:
+    # An explicit runner in the command wins over output sniffing: "cargo test test_add"
+    # contains "test_" but is not pytest.
+    if "pytest" in hint:
         return compress_pytest_output(raw_output)
-    elif "cargo test" in hint or "test result:" in raw_output:
+    if "cargo test" in hint:
         return compress_cargo_test(raw_output)
-    elif "go test" in hint or "--- FAIL:" in raw_output or "\tok  \t" in raw_output:
+    if "go test" in hint:
         return compress_go_test(raw_output)
-    elif "jest" in hint or "vitest" in hint or "npm test" in hint or "● " in raw_output or "FAIL " in raw_output:
+    if "jest" in hint or "vitest" in hint or "npm test" in hint:
         return compress_jest_output(raw_output)
 
-    # Default fallback
+    if "test_" in hint or "=== FAILURES ===" in raw_output or "passed in " in raw_output:
+        return compress_pytest_output(raw_output)
+    elif "test result:" in raw_output:
+        return compress_cargo_test(raw_output)
+    elif "--- FAIL:" in raw_output or "\tok  \t" in raw_output:
+        return compress_go_test(raw_output)
+    elif "● " in raw_output or "FAIL " in raw_output:
+        return compress_jest_output(raw_output)
+
     return sanitize_terminal_output(raw_output, max_lines=50)
 
 
@@ -222,38 +253,12 @@ def run_test_suite(
     Returns:
         (compressed_report, is_error)
     """
-    import os
     try:
-        if os.name == "nt":
-            args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
-            proc = subprocess.run(
-                args,
-                shell=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-                timeout=timeout
-            )
-        else:
-            bash_path = "/bin/bash" if os.path.exists("/bin/bash") else None
-            proc = subprocess.run(
-                command,
-                shell=True,
-                executable=bash_path,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-                timeout=timeout
-            )
-        combined_output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-        compressed = compress_test_output(combined_output, command_hint=command)
-        is_error = proc.returncode != 0
-        return compressed, is_error
-    except subprocess.TimeoutExpired:
-        return f"[OCCE Test Error: Test command timed out after {timeout}s]", True
+        combined_output, returncode = run_shell(command, cwd=cwd, timeout=timeout)
     except Exception as e:
         return f"[OCCE Test Execution Error: {str(e)}]", True
+    if returncode is None:
+        msg = f"[OCCE Test Error: Test command timed out after {timeout}s]"
+        partial = sanitize_terminal_output(combined_output, max_lines=40)
+        return (msg + "\n\n" + partial if partial else msg), True
+    return compress_test_output(combined_output, command_hint=command), returncode != 0

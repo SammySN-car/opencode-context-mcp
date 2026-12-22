@@ -1,6 +1,5 @@
 """Unit tests for AST skeleton and symbol extraction."""
 
-import pytest
 from occe.parsers.ast_skeleton import generate_python_skeleton, extract_symbol
 
 SAMPLE_PYTHON_FILE = '''"""Module docstring explaining payment processing."""
