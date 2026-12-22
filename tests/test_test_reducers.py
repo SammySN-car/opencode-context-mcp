@@ -201,3 +201,28 @@ def test_compress_test_output_auto_detection():
     # Mypy auto-detect
     mypy_raw = "Success: no issues found in 18 source files\n"
     assert "OCCE Mypy: Success: no issues found in 18 source files" in compress_test_output(mypy_raw, command_hint="mypy src/")
+
+
+def test_linter_pass_does_not_hide_a_chained_test_failure():
+    from occe.parsers.test_reducers import compress_test_output
+    out = compress_test_output(
+        "All checks passed!\n"
+        "=================================== FAILURES ===================================\n"
+        "___ test_x ___\n"
+        "E   assert 1 == 2\n"
+        "=========================== 1 failed in 0.12s ===========================\n",
+        command_hint="ruff check . ; pytest",
+    )
+    assert "All checks passed" not in out
+    assert "assert 1 == 2" in out
+
+
+def test_explicit_runner_beats_test_name_heuristic():
+    from occe.parsers.test_reducers import compress_test_output
+    cargo = (
+        "running 1 test\ntest tests::test_add ... ok\n\n"
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    )
+    assert compress_test_output(cargo, command_hint="cargo test test_add") == (
+        "[OCCE Cargo Test: ALL 1 TESTS PASSED]"
+    )

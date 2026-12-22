@@ -154,9 +154,29 @@ def compress_jest_output(raw_output: str) -> str:
     return sanitize_terminal_output(clean, max_lines=45)
 
 
+_LINTER_SUMMARY_LINE = re.compile(
+    r'^(?:All checks passed!.*'
+    r'|\d+\s+files?\s+(?:re)?formatted.*'
+    r'|\d+\s+files?\s+left unchanged.*'
+    r'|Success:\s+no issues found.*)$'
+)
+
+
+def _only_linter_summary(clean: str) -> bool:
+    """True when every non-blank line is a linter success summary.
+
+    Output of a chained command ("ruff check . ; pytest") also contains the ruff line;
+    collapsing it to "All checks passed" would hide the pytest failures after it.
+    """
+    lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+    return bool(lines) and all(_LINTER_SUMMARY_LINE.match(ln) for ln in lines)
+
+
 def compress_linter_output(raw_output: str, command_hint: Optional[str] = None) -> Optional[str]:
-    """Compress linter/typechecker outputs (ruff, mypy, eslint)."""
+    """Compress linter/typechecker success outputs (ruff, mypy); None if not one."""
     clean = strip_ansi(raw_output)
+    if not _only_linter_summary(clean):
+        return None
     hint = (command_hint or "").lower()
 
     # Ruff check/format
@@ -165,8 +185,8 @@ def compress_linter_output(raw_output: str, command_hint: Optional[str] = None) 
             match = re.search(r'All checks passed![^\n]*', clean)
             summary = match.group(0) if match else "All checks passed!"
             return f"[OCCE Ruff: {summary}]"
-        elif "1 file formatted" in clean or "left unchanged" in clean:
-            match = re.search(r'\d+\s+files?\s+(?:re)?formatted[^\n]*', clean)
+        elif "formatted" in clean or "left unchanged" in clean:
+            match = re.search(r'\d+\s+files?\s+(?:re)?formatted[^\n]*|\d+\s+files?\s+left unchanged[^\n]*', clean)
             summary = match.group(0) if match else "Formatting complete"
             return f"[OCCE Ruff Format: {summary}]"
 
@@ -193,14 +213,24 @@ def compress_test_output(raw_output: str, command_hint: Optional[str] = None) ->
     if linter_res:
         return linter_res
 
-    # Pytest (native, uv run, python -m pytest)
-    if "pytest" in hint or "test_" in hint or "=== FAILURES ===" in raw_output or "passed in " in raw_output:
+    # An explicit runner in the command wins over output sniffing: "cargo test test_add"
+    # contains "test_" but is not pytest.
+    if "pytest" in hint:
         return compress_pytest_output(raw_output)
-    elif "cargo test" in hint or "test result:" in raw_output:
+    if "cargo test" in hint:
         return compress_cargo_test(raw_output)
-    elif "go test" in hint or "--- FAIL:" in raw_output or "\tok  \t" in raw_output:
+    if "go test" in hint:
         return compress_go_test(raw_output)
-    elif "jest" in hint or "vitest" in hint or "npm test" in hint or "● " in raw_output or "FAIL " in raw_output:
+    if "jest" in hint or "vitest" in hint or "npm test" in hint:
+        return compress_jest_output(raw_output)
+
+    if "test_" in hint or "=== FAILURES ===" in raw_output or "passed in " in raw_output:
+        return compress_pytest_output(raw_output)
+    elif "test result:" in raw_output:
+        return compress_cargo_test(raw_output)
+    elif "--- FAIL:" in raw_output or "\tok  \t" in raw_output:
+        return compress_go_test(raw_output)
+    elif "● " in raw_output or "FAIL " in raw_output:
         return compress_jest_output(raw_output)
 
     return sanitize_terminal_output(raw_output, max_lines=50)
