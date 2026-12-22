@@ -130,6 +130,47 @@ def summarize_generated_sections(diff_text: str) -> str:
     return "\n".join(out_parts)
 
 
+def _git(args: list[str], cwd: Optional[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
+    )
+
+
+def _is_tracked(filepath: str, cwd: Optional[str]) -> bool:
+    try:
+        return _git(["ls-files", "--error-unmatch", "--", filepath], cwd).returncode == 0
+    except Exception:
+        return False
+
+
+MAX_UNTRACKED_LISTED = 30
+
+
+def _untracked_summary(cwd: Optional[str]) -> str:
+    """One line naming untracked (non-ignored) files, or '' if there are none."""
+    try:
+        proc = _git(["ls-files", "--others", "--exclude-standard"], cwd)
+    except Exception:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    files = [f for f in proc.stdout.splitlines() if f.strip()]
+    if not files:
+        return ""
+    shown = ", ".join(files[:MAX_UNTRACKED_LISTED])
+    more = f", ... +{len(files) - MAX_UNTRACKED_LISTED} more" if len(files) > MAX_UNTRACKED_LISTED else ""
+    return (
+        f"[OCCE Untracked files ({len(files)}): {shown}{more}; "
+        f"pass filepath='<name>' to view one]"
+    )
+
+
 def generate_compact_diff(
     filepath: Optional[str] = None,
     staged: bool = False,
@@ -142,7 +183,9 @@ def generate_compact_diff(
     Returns:
         (compact_diff, is_error)
     """
-    cmd = ["git", "diff", "-U0", "--no-color", "--ignore-all-space"]
+    # --ignore-cr-at-eol hides CRLF-only churn; --ignore-all-space also hid indentation
+    # changes, which are real changes in Python/YAML (code moved into or out of a block).
+    cmd = ["git", "diff", "-U0", "--no-color", "--ignore-cr-at-eol"]
 
     target_cwd = cwd or (find_git_root(filepath) if filepath else find_git_root())
 
@@ -173,8 +216,9 @@ def generate_compact_diff(
 
         raw_diff = proc.stdout.strip()
         if not raw_diff:
-            # If a specific filepath was provided, check if it's an untracked new file
-            if filepath:
+            # A specific path with no diff is either unchanged or untracked; only an
+            # untracked file should be shown as all-new content.
+            if filepath and not staged and not _is_tracked(filepath, target_cwd):
                 resolved_fp = filepath if os.path.isabs(filepath) else os.path.join(target_cwd or ".", filepath)
                 if os.path.exists(resolved_fp) and os.path.isfile(resolved_fp):
                     try:
@@ -190,11 +234,18 @@ def generate_compact_diff(
                         return filter_diff_headers(untracked_diff), False
                     except Exception:
                         pass
+            untracked_note = "" if (filepath or staged) else _untracked_summary(target_cwd)
+            if untracked_note:
+                return untracked_note, False
             return "[OCCE: Working directory clean (no changes)]", False
 
         clean_diff = filter_diff_headers(raw_diff)
         if exclude_generated and not filepath:
             clean_diff = summarize_generated_sections(clean_diff)
+        if not filepath and not staged:
+            untracked_note = _untracked_summary(target_cwd)
+            if untracked_note:
+                clean_diff += "\n" + untracked_note
         return clean_diff, False
 
     except FileNotFoundError:
